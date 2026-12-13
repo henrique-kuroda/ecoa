@@ -1,29 +1,23 @@
-"""Etapa 0: o loopback continua capturando com o Windows no mudo ou com volume baixo?
+"""O loopback continua capturando com o Windows no mudo ou com volume baixo?
 
 Toca um tom baixinho e mede o nível capturado em três situações, restaurando o volume no fim.
+É o teste que justifica o mudo automático das caixas do PC.
+
+Uso (na raiz do repositório):
+    python experimentos/teste_mudo.py
 """
 
+import sys
 import time
+from pathlib import Path
 
 import numpy as np
 import pyaudiowpatch as pa
-from pycaw.pycaw import AudioUtilities
 
-from captura_wav import tocar_tom
-from loopback import Captura
-
-
-def endpoint_volume():
-    alto_falantes = AudioUtilities.GetSpeakers()
-    if hasattr(alto_falantes, "EndpointVolume"):
-        return alto_falantes.EndpointVolume
-    from ctypes import POINTER, cast
-
-    from comtypes import CLSCTX_ALL
-    from pycaw.pycaw import IAudioEndpointVolume
-
-    interface = alto_falantes.Activate(IAudioEndpointVolume._iid_, CLSCTX_ALL, None)
-    return cast(interface, POINTER(IAudioEndpointVolume))
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from captura_wav import tocar_tom  # noqa: E402
+from ecoa.captura import Captura  # noqa: E402
+from ecoa.volume import endpoint_volume  # noqa: E402
 
 
 def medir(segundos: float = 1.5) -> float:

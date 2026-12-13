@@ -1,12 +1,13 @@
-"""Etapa 0, item 1: grava alguns segundos do som do Windows em WAV.
+"""Grava alguns segundos do som do Windows em WAV, para conferir se a captura funciona.
 
-Uso:
-    python spikes/captura_wav.py                 # grava o que estiver tocando
-    python spikes/captura_wav.py --tom-teste     # toca um tom de 440 Hz baixinho e confere se foi capturado
+Uso (na raiz do repositório):
+    python experimentos/captura_wav.py                 # grava o que estiver tocando
+    python experimentos/captura_wav.py --tom-teste     # toca um tom de 440 Hz baixinho e confere se foi capturado
 """
 
 import argparse
 import math
+import sys
 import time
 import wave
 from pathlib import Path
@@ -14,11 +15,11 @@ from pathlib import Path
 import numpy as np
 import pyaudiowpatch as pa
 
-from loopback import Captura, achar_dispositivos
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+from ecoa.captura import Captura  # noqa: E402
 
 
 def tocar_tom(p: pa.PyAudio, freq: float = 440.0, volume: float = 0.08):
-    _, _ = achar_dispositivos(p)
     wasapi = p.get_host_api_info_by_type(pa.paWASAPI)
     saida = p.get_device_info_by_index(wasapi["defaultOutputDevice"])
     taxa = int(saida["defaultSampleRate"])
@@ -38,7 +39,7 @@ def tocar_tom(p: pa.PyAudio, freq: float = 440.0, volume: float = 0.08):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--segundos", type=float, default=10)
-    ap.add_argument("--saida", default="spikes/captura.wav")
+    ap.add_argument("--saida", default="captura.wav")
     ap.add_argument("--tom-teste", action="store_true")
     args = ap.parse_args()
 

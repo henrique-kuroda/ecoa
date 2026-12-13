@@ -1,10 +1,13 @@
-"""Captura do som do Windows via WASAPI loopback (protótipo da Etapa 0).
+"""Fontes de áudio: o som do Windows (WASAPI loopback) ou um tom de teste.
 
-Entrega blocos de 10 ms em int16 estéreo intercalado para um callback.
-Também abre um stream de saída tocando silêncio no mesmo dispositivo, porque o
+As duas entregam blocos de 10 ms em int16 estéreo intercalado para um callback
+on_bloco(pcm_bytes, captura_us).
+
+A captura também abre um stream de saída tocando silêncio no mesmo dispositivo, porque o
 loopback do WASAPI para de entregar dados quando nada está tocando.
 """
 
+import math
 import threading
 import time
 
@@ -89,7 +92,7 @@ class Captura:
         if self.canais_dev == 1:
             a = np.repeat(a, 2, axis=1)
         elif self.canais_dev > 2:
-            a = a[:, :2]  # protótipo: só frente esquerda/direita
+            a = a[:, :2]  # som surround: fica só com frente esquerda/direita
 
         captura_us = time.monotonic_ns() // 1000
         with self._lock:
@@ -107,3 +110,30 @@ class Captura:
                 s.close()
         if self.p is not None:
             self.p.terminate()
+
+
+class FonteTom:
+    """Gera 440 Hz em blocos de 10 ms no ritmo do relógio, imitando a captura. Útil para testes."""
+
+    def __init__(self, on_bloco, taxa: int = 48000):
+        self.on_bloco, self.taxa = on_bloco, taxa
+        self.amostras_bloco = taxa * MS_POR_BLOCO // 1000
+        self.nome_saida = "tom de teste de 440 Hz"
+        self._parar = threading.Event()
+
+    def iniciar(self) -> None:
+        threading.Thread(target=self._rodar, daemon=True).start()
+
+    def _rodar(self) -> None:
+        n, inicio, i = self.amostras_bloco, time.perf_counter(), 0
+        while not self._parar.is_set():
+            t = (np.arange(n) + i * n) / self.taxa
+            onda = (np.sin(2 * math.pi * 440 * t) * 0.3 * 32767).astype(np.int16)
+            self.on_bloco(np.repeat(onda[:, None], 2, axis=1).tobytes(), time.monotonic_ns() // 1000)
+            i += 1
+            espera = inicio + i * MS_POR_BLOCO / 1000 - time.perf_counter()
+            if espera > 0:
+                time.sleep(espera)
+
+    def parar(self) -> None:
+        self._parar.set()

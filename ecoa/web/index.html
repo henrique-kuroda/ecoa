@@ -1,0 +1,447 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Ecoa</title>
+<style>
+  :root {
+    --bg:#f6f5f3; --fg:#1b1a18; --muted:#6f6a64; --card:#ffffff; --line:#e4e1dc;
+    --acc:#1f6feb; --acc-fg:#ffffff; --ok:#1a7f37; --warn:#9a6700; --no:#c62828;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg:#121110; --fg:#f2f0ed; --muted:#a39d96; --card:#1c1b19; --line:#2f2d2a;
+      --acc:#4c8dff; --acc-fg:#0b0b0b; --ok:#4ac26b; --warn:#d4a72c; --no:#ff6b6b;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0 auto; max-width: 520px; padding: 20px 16px calc(32px + env(safe-area-inset-bottom));
+    background: var(--bg); color: var(--fg); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header { display: flex; align-items: baseline; gap: 10px; margin-bottom: 20px; }
+  h1 { font-size: 1.5rem; margin: 0; letter-spacing: -.01em; }
+  header span { color: var(--muted); font-size: .95rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; margin-bottom: 12px; }
+  .muted { color: var(--muted); }
+  .small { font-size: .875rem; }
+  a { color: var(--acc); }
+
+  /* PC: QR code */
+  #pc { text-align: center; }
+  #pc h2 { font-size: 1.15rem; margin: 0 0 6px; }
+  #qr { width: 220px; height: 220px; margin: 16px auto; border-radius: 12px; overflow: hidden; background: #fff; }
+  #qr img { width: 100%; height: 100%; display: block; }
+  .url { font: 600 1.05rem ui-monospace, "Cascadia Mono", Consolas, monospace; word-break: break-all; }
+
+  /* Player */
+  #player { text-align: center; padding: 28px 16px 22px; }
+  #play {
+    width: 132px; height: 132px; border-radius: 50%; border: 0; cursor: pointer;
+    background: var(--acc); color: var(--acc-fg); display: grid; place-items: center; margin: 0 auto 18px;
+    box-shadow: 0 6px 20px color-mix(in srgb, var(--acc) 35%, transparent); transition: transform .1s;
+  }
+  #play:active { transform: scale(.96); }
+  #play:disabled { opacity: .4; cursor: default; }
+  #play svg { width: 52px; height: 52px; fill: currentColor; }
+  #estado { font-weight: 600; font-size: 1.05rem; margin: 0; }
+  #estado.ok { color: var(--ok); } #estado.warn { color: var(--warn); } #estado.no { color: var(--no); }
+  #atraso { margin: 4px 0 0; color: var(--muted); font-variant-numeric: tabular-nums; min-height: 1.45em; }
+
+  details { background: var(--card); border: 1px solid var(--line); border-radius: 14px; margin-bottom: 12px; }
+  summary { padding: 14px 16px; cursor: pointer; font-weight: 600; list-style: none; display: flex; justify-content: space-between; }
+  summary::-webkit-details-marker { display: none; }
+  summary::after { content: "›"; color: var(--muted); transition: transform .15s; }
+  details[open] summary::after { transform: rotate(90deg); }
+  .corpo { padding: 0 16px 14px; }
+  fieldset { border: 0; padding: 0; margin: 0 0 14px; }
+  legend { font-size: .875rem; color: var(--muted); margin-bottom: 6px; padding: 0; }
+  .opcao { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
+  .opcao input { margin-top: 4px; }
+  input[type=range] { width: 100%; accent-color: var(--acc); }
+  .valor { float: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+  .linha { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; font-size: .9rem; border-top: 1px solid var(--line); }
+  .linha:first-child { border-top: 0; }
+  .linha b { font-variant-numeric: tabular-nums; text-align: right; font-weight: 600; }
+  .dica { font-size: .875rem; color: var(--muted); padding: 0 4px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header><h1>Ecoa</h1><span>o som do PC neste aparelho</span></header>
+
+<section id="pc" class="card" hidden>
+  <h2>Abra no celular</h2>
+  <p class="muted small" style="margin:0">Aponte a câmera do celular para o código. Ele precisa estar no mesmo Wi-Fi que este PC.</p>
+  <div id="qr"></div>
+  <div class="url" id="url"></div>
+  <p class="muted small" id="outrasUrls"></p>
+  <p class="small" style="margin-bottom:0">Este PC não toca o som transmitido (voltaria para a captura e viraria eco). Enquanto alguém estiver ouvindo, as caixas dele ficam no mudo.</p>
+  <p class="small" style="margin-bottom:0"><a href="/sincronia" target="_blank">Teste de sincronia</a> · pisca a tela e apita no celular ao mesmo tempo</p>
+</section>
+
+<section id="player" class="card">
+  <button id="play" aria-label="Tocar">
+    <svg id="icone" viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z"/></svg>
+  </button>
+  <p id="estado">Toque para ouvir o som do PC</p>
+  <p id="atraso"></p>
+</section>
+
+<details id="ajustes">
+  <summary>Ajustes</summary>
+  <div class="corpo">
+    <fieldset>
+      <legend>Transmissão</legend>
+      <label class="opcao"><input type="radio" name="modo" value="rtc" checked>
+        <span>WebRTC <span class="muted small">— recomendado. Perdas no Wi-Fi viram falhas de milissegundos.</span></span></label>
+      <label class="opcao"><input type="radio" name="modo" value="ws">
+        <span>WebSocket <span class="muted small">— alternativa para navegadores sem WebRTC.</span></span></label>
+    </fieldset>
+    <fieldset>
+      <legend>Buffer <span class="valor" id="bufferTxt">automático</span></legend>
+      <label class="opcao" id="autoLinha"><input type="checkbox" id="auto" checked>
+        <span>Automático <span class="muted small">— o navegador ajusta conforme a rede</span></span></label>
+      <input type="range" id="buffer" min="20" max="250" step="5" value="100" aria-label="Buffer em milissegundos">
+      <p class="muted small" style="margin:6px 0 0">Menos buffer: menos atraso, mais cortes. Mais buffer: o contrário.</p>
+    </fieldset>
+    <fieldset id="volumeLinha" style="margin-bottom:0">
+      <legend>Volume <span class="valor" id="volTxt">100%</span></legend>
+      <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+    </fieldset>
+    <p class="muted small" id="volNota" style="margin:0">No WebRTC, use os botões de volume do aparelho.</p>
+  </div>
+</details>
+
+<details id="diagnostico">
+  <summary>Diagnóstico</summary>
+  <div class="corpo" id="stats"></div>
+</details>
+
+<p class="dica">Fones Bluetooth somam 150–300 ms de atraso. Para a voz casar com a boca, prefira o alto-falante do aparelho ou fone com fio, ou adiante o áudio no player do PC (no VLC, tecla <b>J</b>).</p>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const temRtc = typeof RTCPeerConnection !== 'undefined';
+const temAlvoRtc = temRtc && typeof RTCRtpReceiver !== 'undefined' && 'jitterBufferTarget' in RTCRtpReceiver.prototype;
+const ICONE_PLAY = '<path d="M8 5.5v13l11-6.5z"/>';
+const ICONE_STOP = '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>';
+
+// ---------- preferências (só neste aparelho)
+const pref = { modo: temRtc ? 'rtc' : 'ws', auto: true, buffer: 100, vol: 1 };
+try { Object.assign(pref, JSON.parse(localStorage.getItem('ecoa') || '{}')); } catch {}
+if (!temRtc) pref.modo = 'ws';
+const salvar = () => { try { localStorage.setItem('ecoa', JSON.stringify(pref)); } catch {} };
+
+// ---------- estado
+let modo = null;          // 'rtc' | 'ws' enquanto toca
+let ativo = false, tentativa = null;
+let pc = null, audioEl = null;           // WebRTC
+let ctx = null, ws = null, ganho = null, hello = null;   // WebSocket
+let st = novoEstado();
+
+function novoEstado() {
+  return { conexao: 'parado', bufferMs: 0, rtt: 0, rttMax: 0, jitter: 0, faltaMs: 0, eventos: 0,
+           perdidos: 0, recebidos: 0, taxa: 1, pausas: 0, conexoes: 0, ultimo: null, seq: -1 };
+}
+
+// ---------- página aberta no próprio PC: mostra o QR code em vez do player
+fetch('/info').then((r) => r.json()).then((info) => {
+  if (!info.local) return;
+  $('pc').hidden = false;
+  $('player').hidden = $('ajustes').hidden = $('diagnostico').hidden = true;
+  document.querySelector('.dica').hidden = true;
+  if (info.urls.length) {
+    $('qr').innerHTML = '<img src="/qr.svg" alt="QR code do endereço">';
+    $('url').textContent = info.urls[0];
+    if (info.urls.length > 1) $('outrasUrls').textContent = 'Outras redes: ' + info.urls.slice(1).join(' · ');
+  } else {
+    $('qr').hidden = true;
+    $('url').textContent = 'Nenhuma rede local encontrada';
+  }
+}).catch(() => {});
+
+// ---------- tocar / parar
+function tocar() {
+  parar();
+  modo = pref.modo; ativo = true; st = novoEstado(); st.conexao = 'conectando';
+  if (navigator.audioSession) navigator.audioSession.type = 'playback';  // iOS: toca com a chave de silêncio ligada
+  if (modo === 'rtc') iniciarRtc(); else iniciarWs();
+  render();
+}
+
+function parar() {
+  ativo = false;
+  clearTimeout(tentativa);
+  if (pc) { pc.close(); pc = null; }
+  if (audioEl) { audioEl.pause(); audioEl.srcObject = null; audioEl = null; }
+  if (ws) { ws.onclose = null; ws.close(); ws = null; }
+  if (ctx) { ctx.close(); ctx = null; }
+  hello = null; modo = null;
+}
+
+// ---------- WebRTC: o navegador cuida do jitter buffer, decodifica Opus e disfarça pacotes perdidos.
+// O som sai por um elemento <audio>, como numa chamada de voz.
+function iniciarRtc() {
+  const fluxo = new MediaStream();
+  audioEl = new Audio();
+  audioEl.autoplay = true;
+  audioEl.setAttribute('playsinline', '');
+  audioEl.srcObject = fluxo;
+  audioEl.play().catch(() => {});   // desbloqueia o áudio dentro do toque
+  conectarRtc(fluxo).catch((e) => { st.conexao = 'erro'; st.erro = e.message; reconectarRtc(fluxo); });
+}
+
+async function conectarRtc(fluxo) {
+  pc = new RTCPeerConnection({ iceServers: [] });
+  const este = pc;
+  pc.addTransceiver('audio', { direction: 'recvonly' });
+  pc.ontrack = (e) => {
+    fluxo.getTracks().forEach((t) => fluxo.removeTrack(t));
+    fluxo.addTrack(e.track);
+    aplicarBufferRtc();
+    audioEl && audioEl.play().catch(() => {});
+  };
+  pc.onconnectionstatechange = () => {
+    if (pc !== este) return;
+    st.conexao = { connected: 'tocando', connecting: 'conectando', new: 'conectando',
+                   disconnected: 'reconectando', failed: 'reconectando' }[pc.connectionState] || pc.connectionState;
+    if (pc.connectionState === 'connected') st.conexoes++;
+    if (pc.connectionState === 'failed' && ativo) reconectarRtc(fluxo);
+  };
+  const oferta = await pc.createOffer();
+  // Opus em estéreo (o padrão do navegador é mono)
+  oferta.sdp = oferta.sdp.replace(/(a=fmtp:\d+ [^\r\n]*useinbandfec=1)/, '$1;stereo=1;sprop-stereo=1');
+  await pc.setLocalDescription(oferta);
+  await new Promise((ok) => {
+    if (pc.iceGatheringState === 'complete') return ok();
+    pc.onicegatheringstatechange = () => pc && pc.iceGatheringState === 'complete' && ok();
+    setTimeout(ok, 1000);
+  });
+  const r = await fetch('/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify(pc.localDescription) });
+  if (r.status === 403) { parar(); st.conexao = 'no PC'; return; }
+  if (!r.ok) throw new Error('servidor respondeu ' + r.status);
+  await pc.setRemoteDescription(await r.json());
+}
+
+function reconectarRtc(fluxo) {
+  clearTimeout(tentativa);
+  tentativa = setTimeout(() => {
+    if (!ativo) return;
+    if (pc) pc.close();
+    conectarRtc(fluxo).catch(() => reconectarRtc(fluxo));
+  }, 1000);
+}
+
+function aplicarBufferRtc() {
+  if (!pc || !temAlvoRtc) return;
+  for (const r of pc.getReceivers()) r.jitterBufferTarget = pref.auto ? null : pref.buffer;
+}
+
+async function lerStatsRtc() {
+  if (!pc) return;
+  const rel = await pc.getStats();
+  let ent = null, par = null;
+  rel.forEach((s) => {
+    if (s.type === 'inbound-rtp' && s.kind === 'audio') ent = s;
+    if (s.type === 'candidate-pair' && s.nominated && s.state === 'succeeded') par = s;
+  });
+  if (par && par.currentRoundTripTime != null) {
+    st.rtt = par.currentRoundTripTime * 1000;
+    st.rttMax = Math.max(st.rttMax, st.rtt);
+  }
+  if (!ent) return;
+  const u = st.ultimo;
+  if (u && ent.jitterBufferEmittedCount > u.jitterBufferEmittedCount) {
+    st.bufferMs = ((ent.jitterBufferDelay - u.jitterBufferDelay) /
+                   (ent.jitterBufferEmittedCount - u.jitterBufferEmittedCount)) * 1000;
+  }
+  st.ultimo = ent;
+  st.perdidos = ent.packetsLost || 0;
+  st.recebidos = ent.packetsReceived || 0;
+  st.faltaMs = ((ent.concealedSamples || 0) - (ent.silentConcealedSamples || 0)) / 48;
+  st.eventos = ent.concealmentEvents || 0;
+  st.jitter = (ent.jitter || 0) * 1000;
+}
+
+// ---------- WebSocket: cada bloco de 10 ms vira um AudioBufferSourceNode agendado numa linha do
+// tempo fixa. Bloco que chega depois da hora vira silêncio, mas a linha do tempo não muda: depois
+// de um travamento do Wi-Fi a latência continua a mesma.
+function iniciarWs() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  try { ctx = new AC({ sampleRate: 48000, latencyHint: 'interactive' }); }
+  catch { ctx = new AC({ latencyHint: 'interactive' }); }
+  ctx.resume();
+  ganho = ctx.createGain();
+  ganho.gain.value = pref.vol;
+  ganho.connect(ctx.destination);
+  B.reiniciar();
+  conectarWs();
+}
+
+function conectarWs() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.binaryType = 'arraybuffer';
+  ws.onopen = () => { st.conexoes++; st.conexao = 'tocando'; };
+  ws.onmessage = (e) => {
+    if (typeof e.data === 'string') {
+      const d = JSON.parse(e.data);
+      if (d.type === 'hello') { hello = d; if (d.local) { parar(); st.conexao = 'no PC'; } }
+      else if (d.type === 'ping') ws.send(JSON.stringify({ type: 'pong', t: d.t }));
+      else if (d.type === 'rtt') { st.rtt = d.ms; st.rttMax = Math.max(st.rttMax, d.ms); }
+      return;
+    }
+    const seq = new DataView(e.data).getUint32(0, true);
+    if (st.seq >= 0 && seq !== st.seq + 1) st.perdidos += Math.max(0, seq - st.seq - 1);
+    st.seq = seq; st.recebidos++;
+    if (ctx && hello) B.receber(seq, new Int16Array(e.data, 12));
+  };
+  ws.onclose = () => {
+    if (!ativo) return;
+    st.conexao = 'reconectando';
+    B.reiniciar();
+    tentativa = setTimeout(conectarWs, 1000);
+  };
+}
+
+const B = {
+  proximo: 0, leadMedio: 0, seqEsperado: -1, inicio: 0, taxa: 1,
+  reiniciar() { this.proximo = 0; this.seqEsperado = -1; },
+  receber(seq, pcm) {
+    const n = pcm.length >> 1, sr = hello.sampleRate, dt = n / sr, alvo = pref.buffer / 1000;
+    const agora = ctx.currentTime;
+    if (this.proximo !== 0 && seq !== this.seqEsperado) {
+      const pulo = (seq - this.seqEsperado) >>> 0;   // blocos que nunca chegaram
+      if (pulo < 100) this.proximo += pulo * dt / this.taxa; else this.proximo = 0;
+    }
+    this.seqEsperado = (seq + 1) >>> 0;
+    let lead = this.proximo - agora;
+    if (this.proximo === 0 || lead < -1 || lead > alvo + 0.15) {   // começo, tela bloqueada ou buffer alterado
+      if (this.proximo !== 0) st.eventos++;
+      this.proximo = agora + alvo; lead = alvo; this.leadMedio = alvo; this.inicio = agora;
+    }
+    if (lead < 0.003) {                               // chegou tarde demais: silêncio
+      st.faltaMs += dt * 1000;
+      this.proximo += dt / this.taxa;
+      return;
+    }
+    if (agora - this.inicio < 0.5 && lead > alvo + 0.015) return;  // corta a rajada do começo
+    // Correção de deriva: os relógios do PC e do celular nunca batem exatamente.
+    this.leadMedio = this.leadMedio * 0.99 + lead * 0.01;
+    this.taxa = 1 + Math.max(-0.005, Math.min(0.005, ((this.leadMedio - alvo) / alvo) * 0.01));
+    const b = ctx.createBuffer(2, n, sr);
+    const L = b.getChannelData(0), R = b.getChannelData(1);
+    for (let i = 0; i < n; i++) { L[i] = pcm[2 * i] / 32768; R[i] = pcm[2 * i + 1] / 32768; }
+    const src = ctx.createBufferSource();
+    src.buffer = b; src.playbackRate.value = this.taxa;
+    src.connect(ganho); src.start(this.proximo);
+    this.proximo += dt / this.taxa;
+    st.bufferMs = lead * 1000; st.taxa = this.taxa;
+  },
+};
+
+// ---------- latência estimada
+function latencia() {
+  if (!modo || !st.recebidos) return null;
+  // WebRTC: jitter buffer + metade da ida e volta + captura (10 ms) + quadro Opus (20 ms) + saída (~15 ms)
+  if (modo === 'rtc') return st.bufferMs + st.rtt / 2 + 45;
+  if (!ctx) return null;
+  return pref.buffer + st.rtt / 2 + ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000 + 10;
+}
+
+// ---------- tela
+const TEXTOS = {
+  parado: ['Toque para ouvir o som do PC', ''],
+  conectando: ['Conectando…', 'warn'],
+  tocando: ['Tocando', 'ok'],
+  reconectando: ['Reconectando…', 'warn'],
+  erro: ['Não conectou. Tentando de novo…', 'no'],
+  'no PC': ['Abra este endereço no celular, não no PC', 'no'],
+};
+
+function render() {
+  const tocando = ativo || modo;
+  $('icone').innerHTML = tocando ? ICONE_STOP : ICONE_PLAY;
+  $('play').setAttribute('aria-label', tocando ? 'Parar' : 'Tocar');
+  const [txt, cls] = TEXTOS[st.conexao] || [st.conexao, ''];
+  $('estado').textContent = txt; $('estado').className = cls;
+  const lat = st.conexao === 'tocando' ? latencia() : null;
+  $('atraso').textContent = lat == null ? '' : `≈ ${Math.round(lat)} ms de atraso`;
+
+  const rtc = pref.modo === 'rtc';
+  $('autoLinha').hidden = !rtc || !temAlvoRtc;
+  const fixo = !rtc || !temAlvoRtc || !pref.auto;
+  $('buffer').disabled = !fixo;
+  $('bufferTxt').textContent = fixo ? `${pref.buffer} ms` : 'automático';
+  $('volumeLinha').hidden = rtc; $('volNota').hidden = !rtc;
+
+  if (!$('diagnostico').open) return;
+  const linhas = [
+    ['Conexão', `${st.conexao}${modo ? ` (${modo === 'rtc' ? 'WebRTC' : 'WebSocket'})` : ''}`],
+    ['Buffer agora', `${st.bufferMs.toFixed(0)} ms`],
+    ['Rede: ida e volta agora / pior', `${st.rtt.toFixed(0)} / ${st.rttMax.toFixed(0)} ms`],
+    [modo === 'ws' ? 'Silêncio por atraso da rede' : 'Áudio disfarçado (perda/atraso)', `${Math.round(st.faltaMs)} ms em ${st.eventos} vezes`],
+    ['Pacotes perdidos / recebidos', `${st.perdidos} / ${st.recebidos}`],
+    ['Correção de deriva', modo === 'ws' ? `${((st.taxa - 1) * 100).toFixed(2)} %` : 'navegador'],
+    ['Saídas da tela / conexões', `${st.pausas} / ${st.conexoes}`],
+    ['WebRTC / ajuste de buffer', `${temRtc ? 'sim' : 'não'} / ${temAlvoRtc ? 'sim' : 'não'}`],
+    ['Toca no modo silencioso (iOS)', 'audioSession' in navigator ? 'sim' : 'não'],
+  ];
+  $('stats').innerHTML = linhas.map(([n, v]) => `<div class="linha"><span>${n}</span><b>${v}</b></div>`).join('');
+}
+
+// ---------- estatísticas para o terminal do servidor (python -m ecoa -v)
+setInterval(() => {
+  if (modo === 'rtc') lerStatsRtc();
+  render();
+}, 500);
+
+setInterval(() => {
+  if (!modo || st.conexao !== 'tocando') return;
+  const d = { modo, bufferAlvo: modo === 'rtc' && pref.auto ? 'auto' : pref.buffer, bufferMs: +st.bufferMs.toFixed(1),
+              latMs: Math.round(latencia() || 0), rtt: +st.rtt.toFixed(1), rttMax: +st.rttMax.toFixed(1),
+              faltaMs: Math.round(st.faltaMs), eventos: st.eventos, perdidos: st.perdidos, recebidos: st.recebidos,
+              pausas: st.pausas, conexoes: st.conexoes };
+  if (modo === 'rtc') {
+    fetch('/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(() => {});
+  } else if (ws && ws.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'stats', ...d }));
+  }
+}, 2000);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { if (modo) st.pausas++; return; }
+  if (ctx && ctx.state !== 'running') ctx.resume();
+  if (audioEl) audioEl.play().catch(() => {});
+});
+
+// ---------- controles
+$('play').onclick = () => {
+  if (ativo || modo) { parar(); st = novoEstado(); render(); } else tocar();
+};
+for (const r of document.querySelectorAll('input[name=modo]')) {
+  r.checked = r.value === pref.modo;
+  r.disabled = r.value === 'rtc' && !temRtc;
+  r.onchange = () => { pref.modo = r.value; salvar(); if (ativo) tocar(); else render(); };
+}
+$('auto').checked = pref.auto;
+$('auto').onchange = (e) => { pref.auto = e.target.checked; salvar(); aplicarBufferRtc(); render(); };
+$('buffer').value = pref.buffer;
+$('buffer').oninput = (e) => { pref.buffer = +e.target.value; salvar(); aplicarBufferRtc(); render(); };
+$('vol').value = pref.vol;
+$('volTxt').textContent = `${Math.round(pref.vol * 100)}%`;
+$('vol').oninput = (e) => {
+  pref.vol = +e.target.value; salvar();
+  $('volTxt').textContent = `${Math.round(pref.vol * 100)}%`;
+  if (ganho) ganho.gain.value = pref.vol;
+};
+$('diagnostico').ontoggle = render;
+render();
+</script>
+</body>
+</html>
