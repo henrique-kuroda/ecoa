@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Ecoa — teste de sincronia</title>
+<style>
+  html, body { margin:0; height:100%; background:#000; color:#ccc; font:16px system-ui, sans-serif; }
+  #tela { position:fixed; inset:0; display:flex; align-items:center; justify-content:center; flex-direction:column; gap:16px; }
+  #quadrado { width:60vmin; height:60vmin; background:#111; border-radius:12px; }
+  #quadrado.on { background:#fff; }
+  button { padding:14px 22px; font-size:1rem; border-radius:10px; border:0; }
+  p { max-width:520px; text-align:center; margin:0 16px; }
+</style>
+</head>
+<body>
+<div id="tela">
+  <div id="quadrado"></div>
+  <button id="go">Começar (abra esta página no PC)</button>
+  <p>A cada segundo o quadrado pisca e toca um bip pelo som do Windows. Olhe a tela do PC e ouça o celular:
+     o bip deve coincidir com o flash. Para medir, filme a tela e o celular com outro aparelho em câmera lenta.</p>
+</div>
+<script>
+const q = document.getElementById('quadrado');
+let ctx, flashes = [];
+document.getElementById('go').onclick = () => {
+  if (ctx) return;
+  ctx = new AudioContext({ latencyHint: 'interactive' });
+  // Mostra o flash quando o bip realmente sai do PC, como faz um player de vídeo.
+  const atrasoSaida = () => (ctx.baseLatency || 0) + (ctx.outputLatency || 0);
+  let proximo = ctx.currentTime + 0.5;
+  function agendar() {
+    while (proximo < ctx.currentTime + 1.5) {
+      const o = ctx.createOscillator(), g = ctx.createGain();
+      o.frequency.value = 1000;
+      g.gain.setValueAtTime(0.5, proximo);
+      g.gain.setValueAtTime(0, proximo + 0.08);
+      o.connect(g).connect(ctx.destination);
+      o.start(proximo); o.stop(proximo + 0.1);
+      flashes.push(proximo + atrasoSaida());
+      proximo += 1;
+    }
+  }
+  function quadro() {
+    const t = ctx.currentTime;
+    q.classList.toggle('on', flashes.some((f) => t >= f && t < f + 0.08));
+    flashes = flashes.filter((f) => f + 0.1 > t);
+    requestAnimationFrame(quadro);
+  }
+  agendar(); setInterval(agendar, 250); quadro();
+};
+</script>
+</body>
+</html>
