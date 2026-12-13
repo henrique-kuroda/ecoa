@@ -58,7 +58,7 @@
   details[open] summary::after { transform: rotate(90deg); }
   .corpo { padding: 0 16px 14px; }
   fieldset { border: 0; padding: 0; margin: 0 0 14px; }
-  legend { font-size: .875rem; color: var(--muted); margin-bottom: 6px; padding: 0; }
+  legend { font-size: .875rem; color: var(--muted); margin-bottom: 6px; padding: 0; width: 100%; }
   .opcao { display: flex; gap: 10px; align-items: flex-start; padding: 6px 0; }
   .opcao input { margin-top: 4px; }
   input[type=range] { width: 100%; accent-color: var(--acc); }
@@ -108,6 +108,11 @@
       <input type="range" id="buffer" min="20" max="250" step="5" value="100" aria-label="Buffer em milissegundos">
       <p class="muted small" style="margin:6px 0 0">Menos buffer: menos atraso, mais cortes. Mais buffer: o contrário.</p>
     </fieldset>
+    <fieldset>
+      <legend>Reforço de volume <span class="valor" id="refTxt">desligado</span></legend>
+      <input type="range" id="reforco" min="1" max="4" step="0.1" value="1" aria-label="Reforço de volume">
+      <p class="muted small" style="margin:6px 0 0">Para filmes e vídeos com som baixo. Os picos são segurados para não distorcer.</p>
+    </fieldset>
     <fieldset id="volumeLinha" style="margin-bottom:0">
       <legend>Volume <span class="valor" id="volTxt">100%</span></legend>
       <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
@@ -132,7 +137,7 @@ const ICONE_PLAY = '<path d="M8 5.5v13l11-6.5z"/>';
 const ICONE_STOP = '<rect x="6.5" y="6.5" width="11" height="11" rx="1.5"/>';
 
 // ---------- preferências (só neste aparelho)
-const pref = { modo: temRtc ? 'rtc' : 'ws', auto: true, buffer: 100, vol: 1 };
+const pref = { modo: temRtc ? 'rtc' : 'ws', auto: true, buffer: 100, vol: 1, reforco: 1 };
 try { Object.assign(pref, JSON.parse(localStorage.getItem('ecoa') || '{}')); } catch {}
 if (!temRtc) pref.modo = 'ws';
 const salvar = () => { try { localStorage.setItem('ecoa', JSON.stringify(pref)); } catch {} };
@@ -140,7 +145,7 @@ const salvar = () => { try { localStorage.setItem('ecoa', JSON.stringify(pref));
 // ---------- estado
 let modo = null;          // 'rtc' | 'ws' enquanto toca
 let ativo = false, tentativa = null;
-let pc = null, audioEl = null;           // WebRTC
+let pc = null, audioEl = null, idRtc = null;   // WebRTC
 let ctx = null, ws = null, ganho = null, hello = null;   // WebSocket
 let st = novoEstado();
 
@@ -181,7 +186,7 @@ function parar() {
   if (audioEl) { audioEl.pause(); audioEl.srcObject = null; audioEl = null; }
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (ctx) { ctx.close(); ctx = null; }
-  hello = null; modo = null;
+  hello = null; modo = null; idRtc = null;
 }
 
 // ---------- WebRTC: o navegador cuida do jitter buffer, decodifica Opus e disfarça pacotes perdidos.
@@ -223,10 +228,14 @@ async function conectarRtc(fluxo) {
     setTimeout(ok, 1000);
   });
   const r = await fetch('/offer', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify(pc.localDescription) });
+                                    body: JSON.stringify({ sdp: pc.localDescription.sdp, type: pc.localDescription.type,
+                                                           reforco: pref.reforco }) });
   if (r.status === 403) { parar(); st.conexao = 'no PC'; return; }
   if (!r.ok) throw new Error('servidor respondeu ' + r.status);
-  await pc.setRemoteDescription(await r.json());
+  const resposta = await r.json();
+  if (pc !== este) return;
+  idRtc = resposta.id;
+  await pc.setRemoteDescription({ sdp: resposta.sdp, type: resposta.type });
 }
 
 function reconectarRtc(fluxo) {
@@ -287,7 +296,7 @@ function iniciarWs() {
 function conectarWs() {
   ws = new WebSocket(`ws://${location.host}/ws`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { st.conexoes++; st.conexao = 'tocando'; };
+  ws.onopen = () => { st.conexoes++; st.conexao = 'tocando'; enviarReforco(); };
   ws.onmessage = (e) => {
     if (typeof e.data === 'string') {
       const d = JSON.parse(e.data);
@@ -344,6 +353,21 @@ const B = {
     st.bufferMs = lead * 1000; st.taxa = this.taxa;
   },
 };
+
+// ---------- reforço de volume: aplicado no PC, separado para cada ouvinte
+let esperaReforco = null;
+function enviarReforco() {
+  clearTimeout(esperaReforco);
+  esperaReforco = setTimeout(() => {
+    if (modo === 'rtc' && idRtc) {
+      fetch('/reforco', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ id: idRtc, ganho: pref.reforco }) }).catch(() => {});
+    } else if (modo === 'ws' && ws && ws.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'reforco', ganho: pref.reforco }));
+    }
+  }, 60);
+}
+const textoReforco = () => pref.reforco <= 1 ? 'desligado' : `${Math.round(pref.reforco * 100)}%`;
 
 // ---------- latência estimada
 function latencia() {
@@ -406,7 +430,7 @@ setInterval(() => {
   const d = { modo, bufferAlvo: modo === 'rtc' && pref.auto ? 'auto' : pref.buffer, bufferMs: +st.bufferMs.toFixed(1),
               latMs: Math.round(latencia() || 0), rtt: +st.rtt.toFixed(1), rttMax: +st.rttMax.toFixed(1),
               faltaMs: Math.round(st.faltaMs), eventos: st.eventos, perdidos: st.perdidos, recebidos: st.recebidos,
-              pausas: st.pausas, conexoes: st.conexoes };
+              pausas: st.pausas, conexoes: st.conexoes, reforco: pref.reforco };
   if (modo === 'rtc') {
     fetch('/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(() => {});
   } else if (ws && ws.readyState === 1) {
@@ -439,6 +463,13 @@ $('vol').oninput = (e) => {
   pref.vol = +e.target.value; salvar();
   $('volTxt').textContent = `${Math.round(pref.vol * 100)}%`;
   if (ganho) ganho.gain.value = pref.vol;
+};
+$('reforco').value = pref.reforco;
+$('refTxt').textContent = textoReforco();
+$('reforco').oninput = (e) => {
+  pref.reforco = +e.target.value; salvar();
+  $('refTxt').textContent = textoReforco();
+  enviarReforco();
 };
 $('diagnostico').ontoggle = render;
 render();

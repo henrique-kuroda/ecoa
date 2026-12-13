@@ -66,6 +66,10 @@ Nos **Ajustes** da página dá para fixar o buffer: menos buffer dá menos atras
 
 > Fones **Bluetooth** somam 150–300 ms por conta própria. Para filmes, prefira o alto-falante do celular ou fone com fio.
 
+## Som baixo
+
+Se o filme ou vídeo estiver baixo mesmo com o celular no máximo, abra **Ajustes** na página e aumente o **Reforço de volume** (até 400%). O ganho é aplicado no PC, separado para cada aparelho. Um limitador segura os picos (explosões, música alta) para o som não distorcer: o volume desce na hora e volta devagar.
+
 ## Limitações
 
 - **Só Windows**: a captura depende do WASAPI.
@@ -79,6 +83,7 @@ Nos **Ajustes** da página dá para fixar o buffer: menos buffer dá menos atras
 ecoa/            servidor (python -m ecoa)
   captura.py     WASAPI loopback e tom de teste
   servidor.py    HTTP, WebRTC e WebSocket
+  reforco.py     reforço de volume com limitador, por ouvinte
   volume.py      mudo automático das caixas do PC
   web/           página do player e teste de sincronia
 experimentos/    scripts de teste da captura e do mudo

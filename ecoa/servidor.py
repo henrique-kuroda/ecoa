@@ -17,6 +17,7 @@ import fractions
 import io
 import json
 import logging
+import secrets
 import socket
 import struct
 import sys
@@ -31,6 +32,7 @@ from aiohttp import WSMsgType, web
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 
 from .captura import Captura, FonteTom
+from .reforco import Reforco
 from .volume import MudoDoPC
 
 WEB = Path(__file__).parent / "web"
@@ -77,8 +79,9 @@ def apelido(req: web.Request) -> str:
 class Cliente:
     """Ouvinte pelo WebSocket. A fila curta descarta o bloco mais antigo para nunca acumular atraso."""
 
-    def __init__(self, ws: web.WebSocketResponse):
+    def __init__(self, ws: web.WebSocketResponse, taxa: int):
         self.ws = ws
+        self.reforco = Reforco(taxa)
         self.fila: asyncio.Queue[bytes] = asyncio.Queue(maxsize=FILA_MAX)
         self.descartes = 0
         self.local = False
@@ -95,6 +98,7 @@ class TrilhaAudio(MediaStreamTrack):
         self.time_base = fractions.Fraction(1, taxa)
         self.fila: asyncio.Queue[bytes] = asyncio.Queue(maxsize=6)  # no máximo 60 ms
         self.pts = 0
+        self.reforco = Reforco(taxa)
 
     def empurrar(self, pcm: bytes) -> None:
         if self.fila.full():
@@ -102,7 +106,7 @@ class TrilhaAudio(MediaStreamTrack):
         self.fila.put_nowait(pcm)
 
     async def recv(self) -> av.AudioFrame:
-        pcm = await self.fila.get()
+        pcm = self.reforco.processar(await self.fila.get())
         dados = np.frombuffer(pcm, dtype=np.int16).reshape(1, -1)  # s16 intercalado: (1, amostras*2)
         quadro = av.AudioFrame.from_ndarray(dados, format="s16", layout="stereo")
         quadro.sample_rate = self.taxa
@@ -124,7 +128,7 @@ class Transmissor:
         self.loop.call_soon_threadsafe(self._distribuir, pcm, captura_us)
 
     def _distribuir(self, pcm: bytes, captura_us: int) -> None:
-        pacote = CABECALHO.pack(self.seq & 0xFFFFFFFF, captura_us) + pcm
+        cabecalho = CABECALHO.pack(self.seq & 0xFFFFFFFF, captura_us)
         self.seq += 1
         for c in self.clientes:
             if c.local:
@@ -132,7 +136,7 @@ class Transmissor:
             if c.fila.full():
                 c.fila.get_nowait()
                 c.descartes += 1
-            c.fila.put_nowait(pacote)
+            c.fila.put_nowait(cabecalho + c.reforco.processar(pcm))
         for t in self.trilhas:
             t.empurrar(pcm)
 
@@ -146,6 +150,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
               mudo: MudoDoPC) -> web.Application:
     locais = {"127.0.0.1", "::1", *(u.split("//")[1].split(":")[0] for u in urls)}
     conexoes_rtc: set[RTCPeerConnection] = set()
+    trilhas_por_id: dict[str, TrilhaAudio] = {}  # para a página mudar o reforço depois de conectar
 
     def eh_local(req: web.Request) -> bool:
         # Tocar o som capturado no próprio PC faz ele voltar para a captura: eco infinito.
@@ -177,6 +182,9 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
         pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))  # só rede local: sem STUN/TURN
         conexoes_rtc.add(pc)
         trilha = TrilhaAudio(fonte.taxa)
+        trilha.reforco.definir(dados.get("reforco", 1))
+        id_trilha = secrets.token_urlsafe(12)
+        trilhas_por_id[id_trilha] = trilha
 
         @pc.on("connectionstatechange")
         async def _estado():
@@ -186,6 +194,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
                 log.info("+ %s conectou (ouvintes: %d)", nome, tx.ouvintes())
             elif pc.connectionState in ("failed", "closed") and pc in conexoes_rtc:
                 conexoes_rtc.discard(pc)
+                trilhas_por_id.pop(id_trilha, None)
                 saiu = trilha in tx.trilhas
                 tx.trilhas.discard(trilha)
                 mudo.atualizar(tx.ouvintes())
@@ -196,7 +205,17 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
         await pc.setRemoteDescription(RTCSessionDescription(sdp=dados["sdp"], type=dados["type"]))
         pc.addTrack(trilha)
         await pc.setLocalDescription(await pc.createAnswer())
-        return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type})
+        return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type,
+                                  "id": id_trilha})
+
+    async def reforco_rtc(req: web.Request):
+        dados = await req.json()
+        trilha = trilhas_por_id.get(str(dados.get("id")))
+        if trilha is None:
+            raise web.HTTPNotFound()
+        trilha.reforco.definir(dados.get("ganho"))
+        log.debug("  %s reforço %d%%", apelido(req), round(trilha.reforco.ganho * 100))
+        return web.Response(status=204)
 
     async def stats(req: web.Request):
         log.debug("  %s %s", apelido(req), json.dumps(await req.json(), ensure_ascii=False))
@@ -210,7 +229,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
 
         nome = f"{apelido(req)} (WebSocket)"
-        cli = Cliente(ws)
+        cli = Cliente(ws, fonte.taxa)
         cli.local = eh_local(req)
         await ws.send_str(json.dumps({"type": "hello", "sampleRate": fonte.taxa, "channels": 2,
                                       "frameSamples": fonte.amostras_bloco, "local": cli.local}))
@@ -237,6 +256,9 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
                 if dados.get("type") == "pong":
                     rtt = (time.monotonic_ns() // 1000 - dados["t"]) / 1000
                     await ws.send_str(json.dumps({"type": "rtt", "ms": rtt}))
+                elif dados.get("type") == "reforco":
+                    cli.reforco.definir(dados.get("ganho"))
+                    log.debug("  %s reforço %d%%", nome, round(cli.reforco.ganho * 100))
                 elif dados.get("type") == "stats":
                     dados.pop("type")
                     dados["descartesServidor"] = cli.descartes
@@ -261,6 +283,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
     app.router.add_get("/info", info)
     app.router.add_get("/qr.svg", qr)
     app.router.add_post("/offer", oferta_rtc)
+    app.router.add_post("/reforco", reforco_rtc)
     app.router.add_post("/stats", stats)
     app.router.add_get("/ws", ws_handler)
     app.on_shutdown.append(fechar_rtc)
