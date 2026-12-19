@@ -1,8 +1,9 @@
 """Servidor do Ecoa: captura o som do Windows e transmite para a página web na rede local.
 
-Dois modos de transmissão, escolhidos pela página:
-  WebRTC (padrão) — Opus por UDP; o navegador cuida do jitter buffer e disfarça pacotes perdidos.
-  WebSocket       — PCM cru em blocos de 10 ms por TCP, tocado numa linha do tempo fixa.
+Três modos de transmissão, escolhidos pela página:
+  WebRTC (padrão)  — Opus por UDP; o navegador cuida do jitter buffer e disfarça pacotes perdidos.
+  Tela desligada   — MP3 contínuo por HTTP, como uma rádio; continua tocando com a tela apagada.
+  WebSocket        — PCM cru em blocos de 10 ms por TCP, tocado numa linha do tempo fixa.
 
 Uso (na raiz do repositório):
     python -m ecoa                 # transmite o som do Windows
@@ -32,6 +33,7 @@ from aiohttp import WSMsgType, web
 from aiortc import MediaStreamTrack, RTCConfiguration, RTCPeerConnection, RTCSessionDescription
 
 from .captura import Captura, FonteTom
+from .radio import OuvinteRadio
 from .reforco import Reforco
 from .volume import MudoDoPC
 
@@ -121,6 +123,7 @@ class Transmissor:
         self.loop = loop
         self.clientes: set[Cliente] = set()
         self.trilhas: set[TrilhaAudio] = set()
+        self.radios: set[OuvinteRadio] = set()
         self.seq = 0
 
     def bloco_da_thread(self, pcm: bytes, captura_us: int) -> None:
@@ -139,9 +142,11 @@ class Transmissor:
             c.fila.put_nowait(cabecalho + c.reforco.processar(pcm))
         for t in self.trilhas:
             t.empurrar(pcm)
+        for r in self.radios:
+            r.empurrar(pcm)
 
     def ouvintes(self) -> int:
-        return sum(1 for c in self.clientes if not c.local) + len(self.trilhas)
+        return sum(1 for c in self.clientes if not c.local) + len(self.trilhas) + len(self.radios)
 
 
 # ---------------------------------------------------------------- aplicação web
@@ -150,7 +155,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
               mudo: MudoDoPC) -> web.Application:
     locais = {"127.0.0.1", "::1", *(u.split("//")[1].split(":")[0] for u in urls)}
     conexoes_rtc: set[RTCPeerConnection] = set()
-    trilhas_por_id: dict[str, TrilhaAudio] = {}  # para a página mudar o reforço depois de conectar
+    reforcos: dict[str, Reforco] = {}  # WebRTC e rádio: a página muda o reforço depois de conectar
 
     def eh_local(req: web.Request) -> bool:
         # Tocar o som capturado no próprio PC faz ele voltar para a captura: eco infinito.
@@ -184,7 +189,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
         trilha = TrilhaAudio(fonte.taxa)
         trilha.reforco.definir(dados.get("reforco", 1))
         id_trilha = secrets.token_urlsafe(12)
-        trilhas_por_id[id_trilha] = trilha
+        reforcos[id_trilha] = trilha.reforco
 
         @pc.on("connectionstatechange")
         async def _estado():
@@ -194,7 +199,7 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
                 log.info("+ %s conectou (ouvintes: %d)", nome, tx.ouvintes())
             elif pc.connectionState in ("failed", "closed") and pc in conexoes_rtc:
                 conexoes_rtc.discard(pc)
-                trilhas_por_id.pop(id_trilha, None)
+                reforcos.pop(id_trilha, None)
                 saiu = trilha in tx.trilhas
                 tx.trilhas.discard(trilha)
                 mudo.atualizar(tx.ouvintes())
@@ -208,14 +213,45 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
         return web.json_response({"sdp": pc.localDescription.sdp, "type": pc.localDescription.type,
                                   "id": id_trilha})
 
-    async def reforco_rtc(req: web.Request):
+    async def mudar_reforco(req: web.Request):
         dados = await req.json()
-        trilha = trilhas_por_id.get(str(dados.get("id")))
-        if trilha is None:
+        reforco = reforcos.get(str(dados.get("id")))
+        if reforco is None:
             raise web.HTTPNotFound()
-        trilha.reforco.definir(dados.get("ganho"))
-        log.debug("  %s reforço %d%%", apelido(req), round(trilha.reforco.ganho * 100))
+        reforco.definir(dados.get("ganho"))
+        log.debug("  %s reforço %d%%", apelido(req), round(reforco.ganho * 100))
         return web.Response(status=204)
+
+    async def radio(req: web.Request):
+        if eh_local(req):
+            raise web.HTTPForbidden()
+        nome = f"{apelido(req)} (tela desligada, {req.match_info['formato']})"
+        ouvinte = OuvinteRadio(fonte.taxa, req.match_info["formato"])
+        resp = web.StreamResponse(headers={"Content-Type": ouvinte.tipo, **SEM_CACHE})
+        await resp.prepare(req)
+        await resp.write(ouvinte.inicio())
+        sock = req.transport.get_extra_info("socket") if req.transport else None
+        if sock is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+        ouvinte.reforco.definir(req.query.get("reforco", 1))
+        id_radio = req.query.get("id") or secrets.token_urlsafe(12)
+        reforcos[id_radio] = ouvinte.reforco
+        tx.radios.add(ouvinte)
+        mudo.atualizar(tx.ouvintes())
+        log.info("+ %s conectou (ouvintes: %d)", nome, tx.ouvintes())
+        try:
+            while True:
+                await resp.write(await ouvinte.fila.get())
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        finally:
+            tx.radios.discard(ouvinte)
+            if reforcos.get(id_radio) is ouvinte.reforco:
+                del reforcos[id_radio]
+            mudo.atualizar(tx.ouvintes())
+            log.info("- %s saiu (ouvintes: %d, descartes: %d)", nome, tx.ouvintes(), ouvinte.descartes)
+        return resp
 
     async def stats(req: web.Request):
         log.debug("  %s %s", apelido(req), json.dumps(await req.json(), ensure_ascii=False))
@@ -283,7 +319,8 @@ def criar_app(tx: Transmissor, fonte, *, urls: list[str], bloquear_local: bool,
     app.router.add_get("/info", info)
     app.router.add_get("/qr.svg", qr)
     app.router.add_post("/offer", oferta_rtc)
-    app.router.add_post("/reforco", reforco_rtc)
+    app.router.add_post("/reforco", mudar_reforco)
+    app.router.add_get(r"/radio.{formato:wav|mp3}", radio)
     app.router.add_post("/stats", stats)
     app.router.add_get("/ws", ws_handler)
     app.on_shutdown.append(fechar_rtc)

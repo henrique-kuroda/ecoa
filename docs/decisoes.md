@@ -24,3 +24,10 @@ Uma linha por decisão, com a justificativa. Mais recentes no fim.
 - **Endereços 169.254.x ficam de fora**: são de placas de rede sem conexão e confundiam a escolha.
 - **Log em arquivo só com `--log`** e estatísticas por ouvinte só com `-v`: o terminal mostra apenas quem entrou e saiu.
 - **`iniciar.bat`** cria o ambiente na primeira vez e roda o servidor: dá para usar sem conhecer Python.
+
+## Depois da publicação
+
+- **Reforço de volume no PC, por ouvinte**: ganho de até 4× com limitador (ataque na hora, soltura de 0,4 s). Feito no servidor para valer nos três modos sem depender do Web Audio do celular; com o reforço desligado o áudio passa intacto.
+- **Modo "tela desligada"**: num Samsung, o som parava quando a tela apagava. O Chrome do Android encerra conexões WebRTC ~1 min depois de a tela apagar (Chromium 513633) e congela a página. Um `<audio>` com stream HTTP comum é tratado como música e segue tocando.
+- **WAV em vez de MP3 no Chrome**: o Chrome lê o stream em blocos de 32 KB. Em MP3 de 192 kbit/s cada bloco tem ~1,4 s de som e o atraso ficou em 1–1,5 s; em PCM (1,5 Mbit/s) cada bloco tem ~170 ms e o atraso ficou em ~300 ms, estável por 1 min sem cortes. iPhone e Safari recebem MP3 (~0,8 s no Chrome do PC; falta medir no Safari).
+- **Controle do atraso pela menor reserva dos últimos 4 s**: os blocos fazem a reserva subir e descer em dente de serra. No início a página pula para perto do ao vivo; depois acelera 4% se a reserva mínima passar do alvo. Alvo mínimo de 250 ms (WAV) e 1,5 s (MP3); com 100 ms faltava som.

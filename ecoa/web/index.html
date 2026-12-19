@@ -98,6 +98,8 @@
       <legend>Transmissão</legend>
       <label class="opcao"><input type="radio" name="modo" value="rtc" checked>
         <span>WebRTC <span class="muted small">— recomendado. Perdas no Wi-Fi viram falhas de milissegundos.</span></span></label>
+      <label class="opcao"><input type="radio" name="modo" value="radio">
+        <span>Tela desligada <span class="muted small">— continua tocando com a tela do celular apagada, como uma rádio. Atraso um pouco maior.</span></span></label>
       <label class="opcao"><input type="radio" name="modo" value="ws">
         <span>WebSocket <span class="muted small">— alternativa para navegadores sem WebRTC.</span></span></label>
     </fieldset>
@@ -117,7 +119,7 @@
       <legend>Volume <span class="valor" id="volTxt">100%</span></legend>
       <input type="range" id="vol" min="0" max="1" step="0.01" value="1" aria-label="Volume">
     </fieldset>
-    <p class="muted small" id="volNota" style="margin:0">No WebRTC, use os botões de volume do aparelho.</p>
+    <p class="muted small" id="volNota" style="margin:0">Para o volume normal, use os botões do aparelho.</p>
   </div>
 </details>
 
@@ -143,9 +145,14 @@ if (!temRtc) pref.modo = 'ws';
 const salvar = () => { try { localStorage.setItem('ecoa', JSON.stringify(pref)); } catch {} };
 
 // ---------- estado
-let modo = null;          // 'rtc' | 'ws' enquanto toca
+let modo = null;          // 'rtc' | 'radio' | 'ws' enquanto toca
 let ativo = false, tentativa = null;
-let pc = null, audioEl = null, idRtc = null;   // WebRTC
+let pc = null, audioEl = null, idRtc = null;   // WebRTC (audioEl também no modo tela desligada)
+let idRadio = null, reservas = [];
+// iPhone/iPad (todo navegador lá é Safari por dentro) e Safari: MP3. Os outros: WAV, com menos atraso.
+const UA = navigator.userAgent;
+const formatoRadio = new URLSearchParams(location.search).get('formato') ||
+  (/iPhone|iPad|iPod/.test(UA) || (/Safari/.test(UA) && !/Chrome|Chromium|Android|Edg/.test(UA)) ? 'mp3' : 'wav');
 let ctx = null, ws = null, ganho = null, hello = null;   // WebSocket
 let st = novoEstado();
 
@@ -175,7 +182,10 @@ function tocar() {
   parar();
   modo = pref.modo; ativo = true; st = novoEstado(); st.conexao = 'conectando';
   if (navigator.audioSession) navigator.audioSession.type = 'playback';  // iOS: toca com a chave de silêncio ligada
-  if (modo === 'rtc') iniciarRtc(); else iniciarWs();
+  if (modo === 'rtc') iniciarRtc(); else if (modo === 'radio') iniciarRadio(); else iniciarWs();
+  if ('mediaSession' in navigator) {
+    try { navigator.mediaSession.metadata = new MediaMetadata({ title: 'Som do PC', artist: 'Ecoa' }); } catch {}
+  }
   render();
 }
 
@@ -183,10 +193,15 @@ function parar() {
   ativo = false;
   clearTimeout(tentativa);
   if (pc) { pc.close(); pc = null; }
-  if (audioEl) { audioEl.pause(); audioEl.srcObject = null; audioEl = null; }
+  if (audioEl) {
+    audioEl.onerror = audioEl.onended = audioEl.onplaying = audioEl.onwaiting = null;
+    audioEl.pause(); audioEl.srcObject = null;
+    if (audioEl.getAttribute('src')) { audioEl.removeAttribute('src'); audioEl.load(); }  // encerra o download
+    audioEl = null;
+  }
   if (ws) { ws.onclose = null; ws.close(); ws = null; }
   if (ctx) { ctx.close(); ctx = null; }
-  hello = null; modo = null; idRtc = null;
+  hello = null; modo = null; idRtc = null; idRadio = null;
 }
 
 // ---------- WebRTC: o navegador cuida do jitter buffer, decodifica Opus e disfarça pacotes perdidos.
@@ -278,6 +293,60 @@ async function lerStatsRtc() {
   st.jitter = (ent.jitter || 0) * 1000;
 }
 
+// ---------- Tela desligada: um MP3 contínuo num <audio> comum, como uma rádio de internet. O navegador
+// trata isso como música e continua tocando com a tela apagada (o WebRTC é encerrado pelo celular).
+// Ele guarda um pedaço do stream antes de tocar; se a reserva crescer (depois de um travamento do
+// Wi-Fi, por exemplo), a página acelera um pouco a reprodução até voltar ao alvo.
+function iniciarRadio() {
+  idRadio = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  reservas = [];
+  audioEl = new Audio();
+  audioEl.preload = 'auto';
+  audioEl.setAttribute('playsinline', '');
+  audioEl.onplaying = () => { st.conexao = 'tocando'; st.conexoes++; };
+  audioEl.onwaiting = () => { if (ativo && st.conexao === 'tocando') { st.eventos++; st.conexao = 'reconectando'; } };
+  audioEl.onerror = audioEl.onended = () => reconectarRadio();
+  abrirRadio();
+}
+
+function abrirRadio() {
+  if (!audioEl) return;
+  reservas = [];
+  audioEl.src = `/radio.${formatoRadio}?id=${idRadio}&reforco=${pref.reforco}&t=${Date.now()}`;
+  audioEl.play().catch(() => {});
+}
+
+function reconectarRadio() {
+  if (!ativo || !audioEl) return;
+  st.conexao = 'reconectando';
+  clearTimeout(tentativa);
+  tentativa = setTimeout(abrirRadio, 1000);
+}
+
+// O navegador recebe o stream aos pedaços, então a reserva sobe e desce em dente de serra. O que
+// importa é o fundo do dente (a menor reserva dos últimos 4 s): é a folga real antes de faltar som.
+// O navegador recebe o stream em blocos: ~170–350 ms de som em WAV, ~1,4 s em MP3. Com folga menor
+// que um bloco, falta som.
+const alvoRadio = () => Math.max(pref.buffer, formatoRadio === 'mp3' ? 1500 : 250);
+
+function ajustarRadio() {
+  const a = audioEl;
+  if (!a || !a.buffered.length || a.paused) return;
+  const fim = a.buffered.end(a.buffered.length - 1);
+  reservas.push(fim - a.currentTime);
+  if (reservas.length > 8) reservas.shift();
+  const menor = Math.min(...reservas), media = reservas.reduce((x, y) => x + y, 0) / reservas.length;
+  st.bufferMs = media * 1000;
+  st.recebidos++;
+  const alvo = alvoRadio() / 1000;
+  if (reservas.length >= 4 && menor > alvo + 0.5) {            // atrasado (início ou travamento): pula para o ao vivo
+    try { a.currentTime = fim - alvo; reservas = []; } catch {}
+  } else {
+    a.playbackRate = reservas.length >= 4 && menor > alvo + 0.03 ? 1.04 : 1;   // 4% mais rápido não se nota
+  }
+  st.taxa = a.playbackRate;
+}
+
 // ---------- WebSocket: cada bloco de 10 ms vira um AudioBufferSourceNode agendado numa linha do
 // tempo fixa. Bloco que chega depois da hora vira silêncio, mas a linha do tempo não muda: depois
 // de um travamento do Wi-Fi a latência continua a mesma.
@@ -359,9 +428,10 @@ let esperaReforco = null;
 function enviarReforco() {
   clearTimeout(esperaReforco);
   esperaReforco = setTimeout(() => {
-    if (modo === 'rtc' && idRtc) {
+    const id = modo === 'rtc' ? idRtc : modo === 'radio' ? idRadio : null;
+    if (id) {
       fetch('/reforco', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                          body: JSON.stringify({ id: idRtc, ganho: pref.reforco }) }).catch(() => {});
+                          body: JSON.stringify({ id, ganho: pref.reforco }) }).catch(() => {});
     } else if (modo === 'ws' && ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'reforco', ganho: pref.reforco }));
     }
@@ -374,6 +444,8 @@ function latencia() {
   if (!modo || !st.recebidos) return null;
   // WebRTC: jitter buffer + metade da ida e volta + captura (10 ms) + quadro Opus (20 ms) + saída (~15 ms)
   if (modo === 'rtc') return st.bufferMs + st.rtt / 2 + 45;
+  // Tela desligada: reserva média do navegador + saída (~20 ms) + codificador, se for MP3 (~50 ms)
+  if (modo === 'radio') return st.bufferMs + st.rtt / 2 + (formatoRadio === 'mp3' ? 70 : 20);
   if (!ctx) return null;
   return pref.buffer + st.rtt / 2 + ((ctx.baseLatency || 0) + (ctx.outputLatency || 0)) * 1000 + 10;
 }
@@ -397,21 +469,21 @@ function render() {
   const lat = st.conexao === 'tocando' ? latencia() : null;
   $('atraso').textContent = lat == null ? '' : `≈ ${Math.round(lat)} ms de atraso`;
 
-  const rtc = pref.modo === 'rtc';
+  const rtc = pref.modo === 'rtc', modoWs = pref.modo === 'ws';
   $('autoLinha').hidden = !rtc || !temAlvoRtc;
   const fixo = !rtc || !temAlvoRtc || !pref.auto;
   $('buffer').disabled = !fixo;
-  $('bufferTxt').textContent = fixo ? `${pref.buffer} ms` : 'automático';
-  $('volumeLinha').hidden = rtc; $('volNota').hidden = !rtc;
+  $('bufferTxt').textContent = !fixo ? 'automático' : `${pref.modo === 'radio' ? alvoRadio() : pref.buffer} ms`;
+  $('volumeLinha').hidden = !modoWs; $('volNota').hidden = modoWs;
 
   if (!$('diagnostico').open) return;
   const linhas = [
-    ['Conexão', `${st.conexao}${modo ? ` (${modo === 'rtc' ? 'WebRTC' : 'WebSocket'})` : ''}`],
+    ['Conexão', `${st.conexao}${modo ? ` (${{ rtc: 'WebRTC', radio: 'tela desligada', ws: 'WebSocket' }[modo]})` : ''}`],
     ['Buffer agora', `${st.bufferMs.toFixed(0)} ms`],
     ['Rede: ida e volta agora / pior', `${st.rtt.toFixed(0)} / ${st.rttMax.toFixed(0)} ms`],
     [modo === 'ws' ? 'Silêncio por atraso da rede' : 'Áudio disfarçado (perda/atraso)', `${Math.round(st.faltaMs)} ms em ${st.eventos} vezes`],
     ['Pacotes perdidos / recebidos', `${st.perdidos} / ${st.recebidos}`],
-    ['Correção de deriva', modo === 'ws' ? `${((st.taxa - 1) * 100).toFixed(2)} %` : 'navegador'],
+    ['Correção de deriva', modo === 'rtc' ? 'navegador' : `${((st.taxa - 1) * 100).toFixed(2)} %`],
     ['Saídas da tela / conexões', `${st.pausas} / ${st.conexoes}`],
     ['WebRTC / ajuste de buffer', `${temRtc ? 'sim' : 'não'} / ${temAlvoRtc ? 'sim' : 'não'}`],
     ['Toca no modo silencioso (iOS)', 'audioSession' in navigator ? 'sim' : 'não'],
@@ -422,16 +494,17 @@ function render() {
 // ---------- estatísticas para o terminal do servidor (python -m ecoa -v)
 setInterval(() => {
   if (modo === 'rtc') lerStatsRtc();
+  if (modo === 'radio') ajustarRadio();
   render();
 }, 500);
 
 setInterval(() => {
   if (!modo || st.conexao !== 'tocando') return;
-  const d = { modo, bufferAlvo: modo === 'rtc' && pref.auto ? 'auto' : pref.buffer, bufferMs: +st.bufferMs.toFixed(1),
+  const d = { modo, bufferAlvo: modo === 'rtc' && pref.auto ? 'auto' : modo === 'radio' ? alvoRadio() : pref.buffer, bufferMs: +st.bufferMs.toFixed(1),
               latMs: Math.round(latencia() || 0), rtt: +st.rtt.toFixed(1), rttMax: +st.rttMax.toFixed(1),
               faltaMs: Math.round(st.faltaMs), eventos: st.eventos, perdidos: st.perdidos, recebidos: st.recebidos,
               pausas: st.pausas, conexoes: st.conexoes, reforco: pref.reforco };
-  if (modo === 'rtc') {
+  if (modo !== 'ws') {
     fetch('/stats', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(d) }).catch(() => {});
   } else if (ws && ws.readyState === 1) {
     ws.send(JSON.stringify({ type: 'stats', ...d }));
@@ -471,6 +544,12 @@ $('reforco').oninput = (e) => {
   $('refTxt').textContent = textoReforco();
   enviarReforco();
 };
+if ('mediaSession' in navigator) {   // botões da tela de bloqueio
+  try {
+    navigator.mediaSession.setActionHandler('play', () => { if (!ativo) tocar(); });
+    navigator.mediaSession.setActionHandler('pause', () => { parar(); st = novoEstado(); render(); });
+  } catch {}
+}
 $('diagnostico').ontoggle = render;
 render();
 </script>
